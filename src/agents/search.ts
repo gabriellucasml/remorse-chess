@@ -91,10 +91,54 @@ export function createSearchAgent(level: Level): Agent {
   };
 }
 
+export interface AnalysisLine {
+  move: Move;
+  /** Centipawns for the side about to move. Mate scores sit near `MATE`. */
+  score: number;
+}
+
+export interface Analysis {
+  lines: AnalysisLine[];
+  depth: number;
+}
+
 export function searchMove(state: GameState, moves: readonly Move[], limits: SearchLimits): Move {
   if (moves.length === 0) throw new Error('Sem lances.');
+  const { scored } = deepen(state, moves, limits, false);
+  return pick(scored, limits.spread, limits.random ?? Math.random);
+}
+
+/** Rank every legal move with the same iterative search the computer plays. */
+export function analyzeMoves(state: GameState, moves: readonly Move[], limits: SearchLimits): Analysis {
+  if (moves.length === 0) return { lines: [], depth: 0 };
+  const { scored, depth } = deepen(state, moves, limits, true);
+  const lines = [...scored].sort((a, b) => b.score - a.score || 0);
+  return { lines, depth };
+}
+
+export function formatEval(score: number): string {
+  if (score > MATE - 1000) {
+    const moves = Math.max(1, Math.ceil((MATE - score) / 2));
+    return `Mate em ${moves}`;
+  }
+  if (score < -MATE + 1000) {
+    const moves = Math.max(1, Math.ceil((MATE + score) / 2));
+    return `Leva mate em ${moves}`;
+  }
+  return (score / 100).toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+    signDisplay: 'exceptZero',
+  });
+}
+
+function deepen(
+  state: GameState,
+  moves: readonly Move[],
+  limits: SearchLimits,
+  exactScores: boolean,
+): { scored: Scored[]; depth: number } {
   const now = limits.now ?? Date.now;
-  const random = limits.random ?? Math.random;
   const frame: Frame = {
     clock: false,
     deadline: now() + limits.budgetMs,
@@ -106,6 +150,7 @@ export function searchMove(state: GameState, moves: readonly Move[], limits: Sea
 
   let finished: Scored[] = moves.map((move) => ({ move, score: rankMove(state, move) }));
   let hint: Move | null = null;
+  let depthReached = 0;
 
   for (let depth = 1; depth <= limits.maxDepth; depth += 1) {
     if (depth > 1 && frame.now() >= frame.deadline) break;
@@ -113,7 +158,7 @@ export function searchMove(state: GameState, moves: readonly Move[], limits: Sea
     frame.stop = false;
     const ordered = sortMoves(state, moves, hint);
     const scored: Scored[] = [];
-    const exact = limits.spread > 0;
+    const exact = exactScores || limits.spread > 0;
     try {
       let alpha = -INF;
       for (const move of ordered) {
@@ -138,10 +183,11 @@ export function searchMove(state: GameState, moves: readonly Move[], limits: Sea
     }
     if (frame.stop || scored.length !== ordered.length) break;
     finished = scored;
+    depthReached = depth;
     hint = bestOf(scored).move;
   }
 
-  return pick(finished, limits.spread, random);
+  return { scored: finished, depth: depthReached };
 }
 
 function negamax(state: GameState, depth: number, alpha: number, beta: number, ply: number, frame: Frame): number {

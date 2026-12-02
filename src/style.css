@@ -438,6 +438,26 @@ h1 {
 
 .panel h2, .roster h2, .log-wrap h2 { margin-bottom: 8px; }
 
+.analysis .meta { margin-bottom: 8px; }
+
+.analysis .score { margin-bottom: 10px; }
+
+.analysis .score:empty { display: none; }
+
+.analysis .eval {
+  margin-left: auto;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.analysis li.best .san { font-weight: 600; }
+
+.sq.hint-from,
+.sq.hint-to {
+  outline: 3px solid var(--gold);
+  outline-offset: -3px;
+}
+
 .targets { display: grid; gap: 6px; margin: 0 0 10px; }
 
 .targets label { display: flex; gap: 8px; align-items: center; }

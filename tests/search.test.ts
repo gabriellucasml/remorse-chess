@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { legalMoves, loadPosition, play, positionKey, squareName, type Move } from '../src/engine';
-import { searchMove } from '../src/agents/search';
+import { analyzeMoves, formatEval, searchMove } from '../src/agents/search';
 
 const quiet = { budgetMs: 5_000, maxDepth: 2, spread: 0, now: () => 0 };
 
@@ -22,6 +22,23 @@ describe('alpha-beta', () => {
     expect(legalMoves(state).some((candidate) => candidate.from === move.from && candidate.to === move.to)).toBe(true);
     expect(positionKey(state)).toBe(key);
     expect(state.history).toHaveLength(0);
+  });
+
+  it('ordena o mate em um na análise', () => {
+    const state = loadPosition({
+      pieces: [
+        { sq: 'b6', type: 'k', color: 'w' },
+        { sq: 'h1', type: 'r', color: 'w' },
+        { sq: 'a8', type: 'k', color: 'b' },
+      ],
+    });
+    const key = positionKey(state);
+    const report = analyzeMoves(state, legalMoves(state), { ...quiet, maxDepth: 2 });
+    expect(name(report.lines[0].move)).toBe('h1h8');
+    expect(report.depth).toBe(2);
+    expect(formatEval(report.lines[0].score)).toBe('Mate em 1');
+    expect(report.lines.every((line, index) => index === 0 || line.score <= report.lines[index - 1].score)).toBe(true);
+    expect(positionKey(state)).toBe(key);
   });
 
   it('dá o mate em um', () => {

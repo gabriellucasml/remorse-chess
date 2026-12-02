@@ -1,5 +1,12 @@
 import type { Agent } from '../agents/agent';
-import { createSearchAgent, type Level } from '../agents/search';
+import {
+  analyzeMoves,
+  createSearchAgent,
+  formatEval,
+  LEVELS,
+  type Analysis,
+  type Level,
+} from '../agents/search';
 import {
   createGame,
   guiltBlockedSquares,
@@ -63,6 +70,8 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
   let pending: Pending | null = null;
   let hint = '';
   let busy = false;
+  let reading = false;
+  let report: Analysis | null = null;
   let request = 0;
   let spinning = false;
   let moving = false;
@@ -106,6 +115,12 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
             <p class="meta" id="seat"></p>
           </fieldset>
           <section class="turn" id="turn"></section>
+          <section class="panel analysis" id="analysis" hidden>
+            <h2>Análise</h2>
+            <p class="meta" id="analysis-meta"></p>
+            <ol class="score" id="analysis-lines"></ol>
+            <button class="act" id="analyze" type="button">Analisar</button>
+          </section>
           <section class="panel" id="absolution" hidden></section>
           <section class="roster" id="roster"></section>
           <section class="log-wrap">
@@ -137,6 +152,10 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
   const boardRig = must(root, '#board-rig');
   const boardEl = must(root, '#board');
   const turnEl = must(root, '#turn');
+  const analysisEl = must(root, '#analysis');
+  const analysisMetaEl = must(root, '#analysis-meta');
+  const analysisLinesEl = must(root, '#analysis-lines');
+  const analyzeBtn = mustButton(root, '#analyze');
   const absolutionEl = must(root, '#absolution');
   const rosterEl = must(root, '#roster');
   const logEl = must(root, '#log');
@@ -153,7 +172,7 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
   modesEl.addEventListener('change', (event) => {
     const input = event.target;
     if (!(input instanceof HTMLInputElement) || !isMode(input.value)) return;
-    if (spinning || moving) {
+    if (spinning || moving || reading) {
       syncModeInputs();
       return;
     }
@@ -161,6 +180,7 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
     mode = input.value;
     request += 1;
     busy = false;
+    report = null;
     seat();
     hint = '';
     clearSelection();
@@ -168,20 +188,23 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
     void agentTurn();
   });
 
+  analyzeBtn.addEventListener('click', analyze);
   undoBtn.addEventListener('click', undo);
   flipBtn.addEventListener('click', flipBoard);
   resignBtn.addEventListener('click', () => {
-    if (spinning || moving || busy || game.result.kind !== 'playing') return;
+    if (spinning || moving || reading || busy || game.result.kind !== 'playing') return;
     if (agents[game.turn]) return;
+    report = null;
     past.push(game);
     game = resign(game, game.turn);
     clearSelection();
     render();
   });
   resetBtn.addEventListener('click', () => {
-    if (spinning || moving) return;
+    if (spinning || moving || reading) return;
     request += 1;
     busy = false;
+    report = null;
     game = createGame();
     past.length = 0;
     orientation = 'w';
@@ -192,7 +215,7 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
   });
 
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || spinning || moving) return;
+    if (event.key !== 'Escape' || spinning || moving || reading) return;
     hint = '';
     clearSelection();
     render();
@@ -202,11 +225,13 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
   void agentTurn();
 
   function render(): void {
+    if (mode === 'pvp') report = null;
     const moves = legalMoves(game);
     const ended = game.result.kind !== 'playing';
     const human = !agents[game.turn] && !ended && !busy;
     drawBoard(moves, human);
     drawTurn();
+    drawAnalysis();
     drawAbsolution();
     drawRoster();
     drawLog();
@@ -250,6 +275,9 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
           classes.push('check');
         }
         if (selected === sq) classes.push('selected');
+        const best = report?.lines[0]?.move;
+        if (best?.from === sq) classes.push('hint-from');
+        if (best?.to === sq) classes.push('hint-to');
         if (piece?.guilt) classes.push('guilty');
         const phase = penancePhase(piece, game.ply);
         if (phase === 'now') classes.push('penance-now');
@@ -270,7 +298,7 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
   }
 
   function onSquare(sq: number): void {
-    if (moving || spinning || busy || game.result.kind !== 'playing' || agents[game.turn]) return;
+    if (moving || spinning || reading || busy || game.result.kind !== 'playing' || agents[game.turn]) return;
     const piece = game.board[sq];
     const moves = selected === null ? [] : legalMoves(game).filter((move) => move.from === selected && move.to === sq);
     if (moves.length > 0) {
@@ -405,6 +433,7 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
 
   function commit(move: Move): void {
     const before = game;
+    report = null;
     let ok = false;
     try {
       const played = play(game, move);
@@ -423,9 +452,10 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
   }
 
   function undo(): void {
-    if (spinning || moving || past.length === 0) return;
+    if (spinning || moving || reading || past.length === 0) return;
     request += 1;
     busy = false;
+    report = null;
     const before = game;
     // Against the machine, step back to the last human turn. One ply would
     // land on the agent, and agentTurn would play the reply again.
@@ -560,8 +590,60 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
     pending = null;
   }
 
+  function analyze(): void {
+    if (mode === 'pvp' || reading || spinning || moving || busy) return;
+    if (game.result.kind !== 'playing') return;
+    const snapshot = game;
+    const level = mode;
+    reading = true;
+    report = null;
+    render();
+    frame().then(() => {
+      if (game !== snapshot || mode !== level) {
+        reading = false;
+        render();
+        return;
+      }
+      const result = analyzeMoves(snapshot, legalMoves(snapshot), LEVELS[level]);
+      reading = false;
+      if (game !== snapshot || mode !== level) {
+        render();
+        return;
+      }
+      report = result;
+      render();
+    });
+  }
+
+  function drawAnalysis(): void {
+    analysisEl.hidden = mode === 'pvp';
+    if (mode === 'pvp') {
+      analysisMetaEl.textContent = '';
+      analysisLinesEl.replaceChildren();
+      return;
+    }
+    const level = LEVELS[mode];
+    if (reading) {
+      analysisMetaEl.textContent = 'Lendo a posição…';
+      analysisLinesEl.replaceChildren();
+    } else if (!report) {
+      analysisMetaEl.textContent = `O mesmo cálculo do nível ${level.label}.`;
+      analysisLinesEl.replaceChildren();
+    } else if (report.lines.length === 0) {
+      analysisMetaEl.textContent = 'Sem lances.';
+      analysisLinesEl.replaceChildren();
+    } else {
+      analysisMetaEl.textContent = `${level.label} · profundidade ${report.depth}`;
+      analysisLinesEl.innerHTML = report.lines.slice(0, 6).map((line, index) => {
+        const notation = play(game, line.move).san;
+        return `<li class="${index === 0 ? 'best' : ''}"><span class="san">${escapeHtml(notation)}</span><span class="eval">${escapeHtml(formatEval(line.score))}</span></li>`;
+      }).join('');
+    }
+    analyzeBtn.disabled = reading || spinning || moving || busy || game.result.kind !== 'playing';
+  }
+
   function flipBoard(): void {
-    if (spinning || moving) return;
+    if (spinning || moving || reading) return;
     orientation = opposite(orientation);
     flipTurns += 1;
     flipBtn.style.setProperty('--turns', String(flipTurns));
@@ -606,10 +688,10 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
 
   function syncActions(): void {
     const ended = game.result.kind !== 'playing';
-    undoBtn.disabled = past.length === 0 || spinning || moving;
-    resignBtn.disabled = ended || busy || Boolean(agents[game.turn]) || spinning || moving;
-    resetBtn.disabled = spinning || moving;
-    flipBtn.disabled = spinning || moving;
+    undoBtn.disabled = past.length === 0 || spinning || moving || reading;
+    resignBtn.disabled = ended || busy || Boolean(agents[game.turn]) || spinning || moving || reading;
+    resetBtn.disabled = spinning || moving || reading;
+    flipBtn.disabled = spinning || moving || reading;
     syncModeInputs();
   }
 
@@ -621,7 +703,7 @@ export function startApp(root: HTMLElement, options: AppOptions = {}): void {
   function syncModeInputs(): void {
     modesEl.querySelectorAll<HTMLInputElement>('input[name="mode"]').forEach((input) => {
       input.checked = input.value === mode;
-      input.disabled = spinning || moving;
+      input.disabled = spinning || moving || reading;
     });
   }
 }
